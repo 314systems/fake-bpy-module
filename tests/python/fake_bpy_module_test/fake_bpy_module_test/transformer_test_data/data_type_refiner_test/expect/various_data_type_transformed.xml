@@ -203,10 +203,8 @@
         <description>
         <data-type-list>
             <data-type option="never none">
-                typing.Literal[
                 <enum-ref>
                     bpy.stub_internal.rna_enums.Example
-                ]
     <data>
         <name>
             data_enumerated_constant

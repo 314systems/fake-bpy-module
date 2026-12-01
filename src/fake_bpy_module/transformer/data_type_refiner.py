@@ -839,11 +839,12 @@ class DataTypeRefiner(TransformerBase):
 
         if m := _REGEX_DATA_TYPE_LITERALS_WITH_BACK_QUOTE_TYPE.match(dtype_str):
             enum_literal_type = get_rna_enum_name(dtype_str)
+            # The enum type is already an alias of typing.Literal[...].
+            # Don't wrap it with typing.Literal again because some type
+            # checkers can not resolve typing.Literal[<alias>].
             dtype_node = DataTypeNode()
-            append_child(dtype_node, nodes.Text("typing.Literal["))
             append_child(dtype_node,
                          EnumRef(text=f"bpy.stub_internal.rna_enums.{enum_literal_type}"))
-            append_child(dtype_node, nodes.Text("]"))
             return [dtype_node]
 
         if m := _REGEX_DATA_TYPE_LITERALS_TYPE.match(dtype_str):
