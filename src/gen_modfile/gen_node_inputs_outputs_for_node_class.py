@@ -45,6 +45,16 @@ class GenerationConfig:
     output_format = "rst"
 
 
+# Node tree class which is used to create the nodes of the base class.
+# By default, "<base class name>Tree" is used. Register the base class here
+# if there is no such node tree class.
+NODE_TREE_CLASS_NAMES = {
+    # There is no FunctionNodeTree, function nodes are used in the geometry
+    # node tree.
+    "FunctionNode": "GeometryNodeTree",
+}
+
+
 # pylint: disable=C0209
 def make_fallback_getitem_defs(sockets: List) -> List[Dict]:
     # Overloads specialized by the socket index/name hide __getitem__ of
@@ -105,13 +115,21 @@ def analyze() -> Dict:
         "append": [],
     }
 
-    for node_base_class in bpy.types.NodeInternal.__subclasses__():
-        node_baseclass_name = node_base_class.__name__
-        nodetree_class_name = "{}Tree".format(node_baseclass_name)
+    node_baseclass_names = [
+        c.__name__ for c in bpy.types.NodeInternal.__subclasses__()
+    ]
+    for node_baseclass_name in NODE_TREE_CLASS_NAMES:
+        if (hasattr(bpy.types, node_baseclass_name) and
+                node_baseclass_name not in node_baseclass_names):
+            node_baseclass_names.append(node_baseclass_name)
+
+    for node_baseclass_name in node_baseclass_names:
+        nodetree_class_name = NODE_TREE_CLASS_NAMES.get(
+            node_baseclass_name, "{}Tree".format(node_baseclass_name))
 
         try:
             node_group = bpy.data.node_groups.new(
-                nodetree_class_name, nodetree_class_name)
+                "{}Tree".format(node_baseclass_name), nodetree_class_name)
         except TypeError:
             continue
 
