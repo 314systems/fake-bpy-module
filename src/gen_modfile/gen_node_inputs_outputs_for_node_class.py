@@ -33,7 +33,7 @@ import argparse
 import json
 import os
 import sys
-from typing import Dict, TextIO
+from typing import Dict, List, TextIO
 
 import bpy  # pylint: disable=E0401
 
@@ -43,6 +43,39 @@ class GenerationConfig:
     output_dir = None
     output_alias = False
     output_format = "rst"
+
+
+# pylint: disable=C0209
+def make_fallback_getitem_defs() -> List[Dict]:
+    # Overloads specialized by the socket index/name hide __getitem__ of
+    # bpy.types.bpy_prop_collection. Add the generic overloads again to
+    # accept the keys which are not a literal (variable, negative index,
+    # slice and so on).
+    fallback_defs = []
+    for key_data_type, return_data_type in (
+        ("int | str | tuple[str, ...]", ":class:`bpy.types.NodeSocket`"),
+        ("slice", "list[:class:`bpy.types.NodeSocket`]"),
+    ):
+        fallback_defs.append({
+            "name": "__getitem__",
+            "description": None,
+            "type": "method",
+            "parameters": ["key"],
+            "parameter_details": [{
+                "name": "key",
+                "description": None,
+                "data_type": key_data_type,
+                "mod_option": "skip-refine",
+            }],
+            "return": {
+                "type": "return",
+                "description": None,
+                "data_type": return_data_type,
+            },
+            "options": ["overload"],
+        })
+
+    return fallback_defs
 
 
 # pylint: disable=C0209
@@ -122,6 +155,7 @@ def analyze() -> Dict:
                         ),
                     }
                     new_class_def["methods"].append(new_func_def)
+                new_class_def["methods"].extend(make_fallback_getitem_defs())
 
                 results["new"].append(new_class_def)
 
@@ -133,7 +167,7 @@ def analyze() -> Dict:
                     "class": node_class_name,
                     "module": "bpy.types",
                     "data_type": (
-                        ":class:`bpy.types.{}`"
+                        ":class:`bpy.types.{}` (never None)"
                         .format(fake_class_name)
                     ),
                     "mod_option": "skip-refine",
@@ -182,6 +216,7 @@ def analyze() -> Dict:
                         ),
                     }
                     new_class_def["methods"].append(new_func_def)
+                new_class_def["methods"].extend(make_fallback_getitem_defs())
 
                 results["new"].append(new_class_def)
 
@@ -193,7 +228,7 @@ def analyze() -> Dict:
                     "class": node_class_name,
                     "module": "bpy.types",
                     "data_type": (
-                        ":class:`bpy.types.{}`"
+                        ":class:`bpy.types.{}` (never None)"
                         .format(fake_class_name)
                     ),
                 }
