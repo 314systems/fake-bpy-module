@@ -46,13 +46,33 @@ class GenerationConfig:
 
 
 # pylint: disable=C0209
-def make_fallback_getitem_defs() -> List[Dict]:
+def make_fallback_getitem_defs(sockets: List) -> List[Dict]:
     # Overloads specialized by the socket index/name hide __getitem__ of
     # bpy.types.bpy_prop_collection. Add the generic overloads again to
     # accept the keys which are not a literal (variable, negative index,
     # slice and so on).
+    #
+    # The order of overloads is important.
+    #   1. Union of the valid indices/names. This accepts the key whose type
+    #      is a union of the valid literals (ex. loop variable).
+    #   2. Any other string literal. This is an unknown socket name (typo or
+    #      renamed socket), so return the class which is not a socket to
+    #      raise an error on the type checker.
+    #   3. Key which is not a literal.
+    #   4. Slice.
+    indices = [str(i) for i in range(len(sockets))]
+    names = []
+    for socket in sockets:
+        name = '"{}"'.format(socket.name)
+        if name not in names:
+            names.append(name)
+    valid_keys = "typing.Literal[{}]".format(", ".join(indices + names))
+
     fallback_defs = []
     for key_data_type, return_data_type in (
+        (valid_keys, ":class:`bpy.types.NodeSocket`"),
+        ("typing_extensions.LiteralString",
+         ":class:`bpy.types._UnknownNodeSocketName`"),
         ("int | str | tuple[str, ...]", ":class:`bpy.types.NodeSocket`"),
         ("slice", "list[:class:`bpy.types.NodeSocket`]"),
     ):
@@ -155,7 +175,8 @@ def analyze() -> Dict:
                         ),
                     }
                     new_class_def["methods"].append(new_func_def)
-                new_class_def["methods"].extend(make_fallback_getitem_defs())
+                new_class_def["methods"].extend(
+                    make_fallback_getitem_defs(node.inputs))
 
                 results["new"].append(new_class_def)
 
@@ -216,7 +237,8 @@ def analyze() -> Dict:
                         ),
                     }
                     new_class_def["methods"].append(new_func_def)
-                new_class_def["methods"].extend(make_fallback_getitem_defs())
+                new_class_def["methods"].extend(
+                    make_fallback_getitem_defs(node.outputs))
 
                 results["new"].append(new_class_def)
 

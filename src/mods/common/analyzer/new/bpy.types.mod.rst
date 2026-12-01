@@ -78,6 +78,10 @@
       :rtype: int
       :mod-option rtype: skip-refine
 
+.. class:: _UnknownNodeSocketName
+
+   Returned when a node socket is accessed by the name which is not found in the node. This is not a node socket, so the type checker raises an error when it is used as a node socket. Check the socket name if this class is in the error message.
+
 .. class:: ContextTempOverride
 
    .. method:: __enter__()
