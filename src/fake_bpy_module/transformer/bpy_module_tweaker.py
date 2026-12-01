@@ -15,8 +15,10 @@ from fake_bpy_module.analyzer.nodes import (
     DataTypeListNode,
     DataTypeNode,
     DefaultValueNode,
+    DescriptionNode,
     FunctionListNode,
     FunctionNode,
+    FunctionReturnNode,
     ModuleNode,
     NameNode,
     make_data_type_node,
@@ -36,6 +38,69 @@ from .transformer_base import TransformerBase
 # pylint: disable=C0301
 REGEX_BPY_PROP_COLLECTION_OF = re.compile(r"^`([a-zA-Z0-9]+)` `bpy_prop_collection` of `([a-zA-Z0-9]+)`(, \(readonly\))*$")  # noqa: E501
 REGEX_BPY_PROP_COLLECTION_OF_SIMPLE = re.compile(r"^`([a-zA-Z0-9]+)`\[`([a-zA-Z0-9]+)`\]")  # noqa: E501
+
+
+# Return types of bpy.types.BlendDataLights.new() for each 'type' argument.
+LIGHT_TYPE_TO_CLASS: dict[str, str] = {
+    "POINT": "PointLight",
+    "SUN": "SunLight",
+    "SPOT": "SpotLight",
+    "AREA": "AreaLight",
+}
+
+# Return types of bpy.types.AttributeGroup*.new() for each 'type' argument.
+ATTRIBUTE_TYPE_TO_CLASS: dict[str, str] = {
+    "FLOAT": "FloatAttribute",
+    "INT": "IntAttribute",
+    "BOOLEAN": "BoolAttribute",
+    "FLOAT_VECTOR": "FloatVectorAttribute",
+    "FLOAT_COLOR": "FloatColorAttribute",
+    "QUATERNION": "QuaternionAttribute",
+    "FLOAT4X4": "Float4x4Attribute",
+    "STRING": "StringAttribute",
+    "INT8": "ByteIntAttribute",
+    "INT16_2D": "Short2Attribute",
+    "INT32_2D": "Int2Attribute",
+    "FLOAT2": "Float2Attribute",
+    "FLOAT4": "Float4Attribute",
+    "BYTE_COLOR": "ByteColorAttribute",
+}
+
+# Return types of bpy.types.ObjectConstraints.new() and
+# bpy.types.PoseBoneConstraints.new() for each 'type' argument.
+CONSTRAINT_TYPE_TO_CLASS: dict[str, str] = {
+    "CAMERA_SOLVER": "CameraSolverConstraint",
+    "FOLLOW_TRACK": "FollowTrackConstraint",
+    "OBJECT_SOLVER": "ObjectSolverConstraint",
+    "COPY_LOCATION": "CopyLocationConstraint",
+    "COPY_ROTATION": "CopyRotationConstraint",
+    "COPY_SCALE": "CopyScaleConstraint",
+    "COPY_TRANSFORMS": "CopyTransformsConstraint",
+    "LIMIT_DISTANCE": "LimitDistanceConstraint",
+    "LIMIT_LOCATION": "LimitLocationConstraint",
+    "LIMIT_ROTATION": "LimitRotationConstraint",
+    "LIMIT_SCALE": "LimitScaleConstraint",
+    "MAINTAIN_VOLUME": "MaintainVolumeConstraint",
+    "TRANSFORM": "TransformConstraint",
+    "TRANSFORM_CACHE": "TransformCacheConstraint",
+    "CLAMP_TO": "ClampToConstraint",
+    "DAMPED_TRACK": "DampedTrackConstraint",
+    "IK": "KinematicConstraint",
+    "LOCKED_TRACK": "LockedTrackConstraint",
+    "SPLINE_IK": "SplineIKConstraint",
+    "STRETCH_TO": "StretchToConstraint",
+    "TRACK_TO": "TrackToConstraint",
+    "ACTION": "ActionConstraint",
+    "ARMATURE": "ArmatureConstraint",
+    "CHILD_OF": "ChildOfConstraint",
+    "FLOOR": "FloorConstraint",
+    "FOLLOW_PATH": "FollowPathConstraint",
+    "GEOMETRY_ATTRIBUTE": "GeometryAttributeConstraint",
+    "PIVOT": "PivotConstraint",
+    "SHRINKWRAP": "ShrinkwrapConstraint",
+}
+
+REGEX_CLASS_REF = re.compile(r"`([a-zA-Z0-9_.]+)`")
 
 
 class BpyModuleTweaker(TransformerBase):
@@ -231,6 +296,130 @@ class BpyModuleTweaker(TransformerBase):
                 f"`bpy_prop_collection` of `{child}`"))
             bc_list_node.append_child(bc_node)
 
+    def _get_base_class_names(self, class_node: ClassNode) -> set[str]:
+        base_class_names: set[str] = set()
+        bc_list_node = class_node.element(BaseClassListNode)
+        for bc_node in find_children(bc_list_node, BaseClassNode):
+            dtype_list_node = bc_node.element(DataTypeListNode)
+            for dtype_node in find_children(dtype_list_node, DataTypeNode):
+                for name in REGEX_CLASS_REF.findall(dtype_node.astext()):
+                    base_class_names.add(name.rsplit(".", maxsplit=1)[-1])
+        return base_class_names
+
+    def _get_node_type_to_class(
+            self, class_nodes: list[ClassNode]) -> dict[str, str]:
+        class_name_to_bases: dict[str, set[str]] = {}
+        for class_node in class_nodes:
+            class_name = class_node.element(NameNode).astext()
+            class_name_to_bases[class_name] = self._get_base_class_names(
+                class_node)
+
+        def is_node_class(class_name: str, visited: set[str]) -> bool:
+            if class_name in visited:
+                return False
+            visited.add(class_name)
+            for base in class_name_to_bases.get(class_name, set()):
+                if base == "Node" or is_node_class(base, visited):
+                    return True
+            return False
+
+        # The classes which have sub classes (ex. ShaderNode) are the base
+        # classes, and can not be created by bpy.types.Nodes.new().
+        all_bases: set[str] = set()
+        for bases in class_name_to_bases.values():
+            all_bases |= bases
+
+        return {
+            class_name: class_name
+            for class_name in sorted(class_name_to_bases)
+            if class_name not in all_bases and is_node_class(class_name, set())
+        }
+
+    def _add_new_method_overloads(
+            self, class_node: ClassNode, type_to_class: dict[str, str],
+            class_names: set[str]) -> None:
+        func_list_node = class_node.element(FunctionListNode)
+        func_nodes = [
+            f for f in find_children(func_list_node, FunctionNode)
+            if f.element(NameNode).astext() == "new"
+        ]
+        if len(func_nodes) != 1:
+            return
+        func_node = func_nodes[0]
+        if "option" in func_node.attributes:
+            return
+        arg_names = [
+            a.element(NameNode).astext()
+            for a in find_children(
+                func_node.element(ArgumentListNode), ArgumentNode)
+        ]
+        if "type" not in arg_names:
+            return
+
+        overload_nodes: list[FunctionNode] = []
+        for type_name, class_name in type_to_class.items():
+            if class_name not in class_names:
+                continue
+
+            overload_node = func_node.deepcopy()
+            overload_node.attributes["option"] = "overload"
+            overload_node.replace_node(DescriptionNode())
+
+            arg_list_node = overload_node.element(ArgumentListNode)
+            for arg_node in find_children(arg_list_node, ArgumentNode):
+                arg_node.replace_node(DescriptionNode())
+                if arg_node.element(NameNode).astext() != "type":
+                    continue
+                dtype_node = DataTypeNode(
+                    text=f'typing.Literal["{type_name}"]')
+                dtype_node.attributes["mod-option"] = "skip-refine"
+                dtype_list_node = DataTypeListNode()
+                dtype_list_node.append_child(dtype_node)
+                arg_node.replace_node(dtype_list_node)
+
+            return_node = FunctionReturnNode.create_template()
+            return_node.element(DataTypeListNode).append_child(
+                make_data_type_node(f"`bpy.types.{class_name}`"))
+            overload_node.replace_node(return_node)
+
+            overload_nodes.append(overload_node)
+
+        if len(overload_nodes) == 0:
+            return
+
+        # The original method is used as the fallback, which accepts the
+        # argument that is not a literal. It must be the last overload.
+        func_node.attributes["option"] = "overload"
+        index = func_list_node.index(func_node)
+        for i, overload_node in enumerate(overload_nodes):
+            func_list_node.insert(index + i, overload_node)
+
+    def _add_bpy_types_new_method_overloads(
+            self, document: nodes.document) -> None:
+        module_name = get_first_child(
+            document, ModuleNode).element(NameNode).astext()
+        if module_name != "bpy.types":
+            return
+
+        class_nodes = find_children(document, ClassNode)
+        class_names = {c.element(NameNode).astext() for c in class_nodes}
+        node_type_to_class = self._get_node_type_to_class(class_nodes)
+
+        for class_node in class_nodes:
+            class_name = class_node.element(NameNode).astext()
+            if class_name == "Nodes":
+                type_to_class = node_type_to_class
+            elif class_name == "BlendDataLights":
+                type_to_class = LIGHT_TYPE_TO_CLASS
+            elif class_name.startswith("AttributeGroup"):
+                type_to_class = ATTRIBUTE_TYPE_TO_CLASS
+            elif class_name in ("ObjectConstraints", "PoseBoneConstraints"):
+                type_to_class = CONSTRAINT_TYPE_TO_CLASS
+            else:
+                continue
+            self._add_new_method_overloads(
+                class_node, type_to_class, class_names)
+
     def _change_ops_function_to_function_class(
             self, document: nodes.document) -> None:
         module_name = get_first_child(
@@ -275,6 +464,7 @@ class BpyModuleTweaker(TransformerBase):
                 self._add_bpy_app_handlers_functions_data_types,
                 self._add_bpy_ops_override_parameters,
                 self._rebase_bpy_types_class_base_class,
+                self._add_bpy_types_new_method_overloads,
                 self._change_ops_function_to_function_class
             ]
         else:
